@@ -359,8 +359,7 @@ _RESULT_FIELD_DESCRIPTIONS: dict[str, str] = {
     ),
     "status": (
         "'advisory' when the collapse pressure is computed; 'withheld_beam_column_limit' when "
-        "gamma reaches 1 before the outer surface at mid-bay yields, so the closed form ends "
-        "first."
+        "no outer mid-bay yield crossing was found below the gamma = 1 limit."
     ),
     "beam_column_limit_pressure_mpa": (
         "The pressure at which gamma reaches 1 and the periodic-bay closed form ends."

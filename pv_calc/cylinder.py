@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from pathlib import Path
 from typing import Any
 
-from pv_calc.assessment import check_decision, hemisphere_elastic_upper_bound, summarize_checks
+from pv_calc.assessment import (
+    check_decision, hemisphere_elastic_upper_bound, smooth_buckling_elastic_upper_bound,
+    summarize_checks,
+)
 from pv_calc.contracts import (
     CALC_SCHEMA_VERSION,
     Closure as Closure,
@@ -36,11 +38,8 @@ from pv_calc.evaluate import (
     _calculate_tube_result,
     _evaluate_hemisphere,
 )
-from pv_calc.pressure_vessel import (
-    BUCKLING_ELASTIC_UPPER_BOUND_FAILURE_REASON,
-    BUCKLING_ELASTIC_UPPER_BOUND_STATUSES,
-)
-from pv_calc.resolve import ResolvedMaterial, _resolve_material
+from pv_calc.pressure_vessel import BUCKLING_ELASTIC_UPPER_BOUND_FAILURE_REASON, shell_mid_surface_radius
+from pv_calc.resolve import MaterialSource, ResolvedMaterial, _resolve_material, material_snapshot
 from pv_calc.serialize import (
     _calculation_source,
     _ensure_json_representable,
@@ -165,18 +164,6 @@ def _check(
     return check
 
 
-def _smooth_buckling_elastic_upper_bound(result: Any) -> float | None:
-    if result.capacity_status not in BUCKLING_ELASTIC_UPPER_BOUND_STATUSES:
-        return None
-    candidates = [
-        candidate.correlated_critical_pressure_mpa
-        for candidate in result.candidates
-        if candidate.applicable
-        and candidate.correlated_critical_pressure_mpa is not None
-    ]
-    return candidates[0] if len(candidates) == 1 else None
-
-
 def _assessment(checks: list[dict[str, Any]], *, closures_included: bool) -> dict[str, Any]:
     omissions = [
         "Seals, leak tightness, closure retention, bolts, welds, and attachment strength.",
@@ -274,7 +261,7 @@ def _mass(
 
 
 def evaluate_cylinder(
-    request: CylinderRequest, materials_file: Path | None = None
+    request: CylinderRequest, materials_file: MaterialSource = None
 ) -> dict[str, Any]:
     """Assess one cylinder and, optionally, two compatible idealized closures."""
     inputs = request.inputs
@@ -289,6 +276,8 @@ def evaluate_cylinder(
     if length < span and not math.isclose(length, span, rel_tol=1e-12):
         raise CalcCliError("invalid_request", "inputs.axial_length must be at least unsupported_length")
     outer = inner + wall
+    mid_radius = shell_mid_surface_radius(inner, wall)
+    materials_file = material_snapshot(materials_file)
     material = _resolve_material(request.material, materials_file)
     target = inputs.minimum_margin
     checks: list[dict[str, Any]] = []
@@ -320,7 +309,7 @@ def evaluate_cylinder(
                              reasons=[exc.message]))
     try:
         buckling = _calculate_smooth_buckling_result(
-            external_pressure_mpa=pressure, shell_mid_surface_radius_mm=inner + wall / 2.0,
+            external_pressure_mpa=pressure, shell_mid_surface_radius_mm=mid_radius,
             wall_thickness_mm=wall, unsupported_length_mm=span, material=material,
             load_case="hydrostatic_closed_end",
         )
@@ -334,7 +323,7 @@ def evaluate_cylinder(
         checks.append(_check(
             "smooth_cylinder_buckling", pressure, buckling.correlated_critical_pressure_mpa,
             required_margin=target, applicability=buckling.capacity_status, reasons=reasons,
-            upper_bound=_smooth_buckling_elastic_upper_bound(buckling),
+            upper_bound=smooth_buckling_elastic_upper_bound(components["smooth_buckling"]["result"]),
         ))
     except CalcCliError as exc:
         if exc.code != "invalid_material":
@@ -468,7 +457,7 @@ def evaluate_cylinder(
         "load_case": "hydrostatic_closed_end",
         "geometry": {
             "internal_radius": _quantity(inner, "mm"), "external_radius": _quantity(outer, "mm"),
-            "wall_thickness": _quantity(wall, "mm"), "shell_mid_surface_radius": _quantity(inner + wall / 2.0, "mm"),
+            "wall_thickness": _quantity(wall, "mm"), "shell_mid_surface_radius": _quantity(mid_radius, "mm"),
             "unsupported_length": _quantity(span, "mm"), "axial_length": _quantity(length, "mm"),
         },
         "assumptions": [

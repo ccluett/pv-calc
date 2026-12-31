@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import tokenize
+from fractions import Fraction
 from typing import Any
 
 from pint import UnitRegistry
@@ -116,6 +117,26 @@ def require_quantity(value: Any, name: str) -> Any:
     return value
 
 
+# Exact length scales for common drawing units, keyed by Pint's canonical
+# names. Convert a decimal dimension once, without first rounding both
+# factors to binary floats (0.09 in must give the same float as 2.286 mm).
+_MILLIMETERS = {
+    "nanometer": Fraction(1, 1_000_000),
+    "micrometer": Fraction(1, 1000),
+    "centimeter": Fraction(10),
+    "decimeter": Fraction(100),
+    "meter": Fraction(1000),
+    "thou": Fraction("0.0254"),
+    "inch": Fraction("25.4"),
+    "foot": Fraction("304.8"),
+    "yard": Fraction("914.4"),
+}
+
+
 def magnitude(value: Any, unit: str) -> float:
     require_quantity(value, "value")
+    if unit == "mm":
+        scale = _MILLIMETERS.get(str(value.units))
+        if scale is not None:
+            return float(Fraction(str(value.magnitude)) * scale)
     return float(value.to(unit).magnitude)

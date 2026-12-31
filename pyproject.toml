@@ -79,8 +79,7 @@ python_version = "3.11"
 # addition is a gap, not a choice.
 disallow_untyped_defs = true
 
-# PyYAML ships no inline types and the stubs are a separate package this
-# package does not depend on; yaml's surface here is one safe_load call.
+# PyYAML ships no inline types and its stubs are a separate package.
 [[tool.mypy.overrides]]
 module = "yaml"
 ignore_missing_imports = true

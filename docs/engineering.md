@@ -89,7 +89,14 @@ stress check whose capacity is a strength `S`, that is `stress <= S / (1 + m)`:
 | `stress <= (3/4) * S` | `1/3` (`0.333333`) |
 
 These are algebraic equivalents, not factors taken from a design code, and
-checks accept equality. For example, to require two-thirds of the supplied
+checks accept equality. Forward checks and sizing allow a relative rounding
+difference of 1e-12 in the required capacity. Sizing retains the measured
+margin and reports zero decision slack for a shortfall within this tolerance.
+The tolerance applies only to the target comparison. Stock bounds include
+their endpoints, plate evidence floors include equality and the thin-shell
+rule strictly excludes a mid-surface radius to wall ratio of 10.
+
+For example, to require two-thirds of the supplied
 strength for the tube stress check:
 
 ```bash
@@ -202,7 +209,10 @@ ring hoop stress at the ring's smallest radius. It takes the axial load
 `p R_o^2 / (2R)` and needs Renzi's `gamma < 1`. With a yield strength,
 Lunchick's plastic reserve (Eqs. 65-66) on the pressure at which the outer
 surface at mid-bay first yields gives `axisymmetric_collapse`, which enters the
-minimum, as DAPS4 takes the minimum over modes. It is a perfect-shell,
+minimum, as DAPS4 takes the minimum over modes. The search follows increasing
+pressure, refining sampled local stress peaks and the last interval below
+the beam-column limit. It bisects the first bracket it finds. If no crossing
+is found, the collapse pressure stays withheld. It is a perfect-shell,
 elastic-perfectly plastic estimate for identical rings without end bays. Notes
 flag a bay parameter theta outside the 1.0 to 2.5 that DAPS4's comparison with
 machined models covers, and a long bay whose bending relieves the outer
@@ -525,6 +535,15 @@ estimates for calculation and sizing. `check` returns indeterminate unless the
 elastic upper bound proves failure. `material.data_qualification` records this
 distinction. Explicit inputs and custom records default to `qualified`; JSON
 inputs can set `reference_only` on the material object.
+
+For a supplied YAML database, each top-level calculation shares one snapshot
+across components, sweep points and material comparisons. Repeated keys
+within a mapping are errors. Reserve `buckling_` fields and the values
+`qualified` and `reference_only` for buckling qualification. A strength must
+match the record's failure category, as for explicit properties.
+`pv-calc materials validate --materials-file FILE` checks for unrecognized
+keys as well. It permits the historical `ultimate_strength_mpa` field, which
+the models ignore. Other unrelated metadata is allowed during calculations.
 
 Named-material responses preserve relevant derivations in
 `material.property_sources`, keyed by `working_strength`, `proportional_limit`,

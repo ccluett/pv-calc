@@ -21,6 +21,7 @@ from pv_calc.materials import (
 from pv_calc.units import Q_, magnitude
 
 from _cli_helpers import (
+    EXAMPLES,
     MATERIALS_FILE,
     _error_payload,
     runner,
@@ -1273,3 +1274,70 @@ def test_concise_check_formats_omit_the_material_projection() -> None:
     assert summary_payload["assessment"]["status"] == "pass"
     assert "components" not in text.stdout
     assert any(line.split()[:2] == ["cylindrical_shell_stress", "PASS"] for line in text.stdout.splitlines())
+
+@pytest.mark.parametrize("duplicate", [
+    "materials:\n  Test: {source: first}\n  Test: {source: second}\n",
+    "materials:\n  Test:\n    source: test\n    yield_strength_mpa: 400\n    yield_strength_mpa: 100\n",
+])
+def test_duplicate_yaml_keys_are_database_errors(tmp_path: Path, duplicate: str) -> None:
+    path = tmp_path / "materials.yaml"
+    path.write_text(duplicate, encoding="utf-8")
+    result = runner.invoke(app, ["materials", "list", "--materials-file", str(path)])
+    assert result.exit_code == 2
+    error = _error_payload(result)["error"]
+    assert error["code"] == "invalid_material_database"
+    assert "duplicate YAML key" in error["message"]
+
+
+def test_material_validation_reports_unrecognized_metadata(tmp_path: Path) -> None:
+    bundled = runner.invoke(app, ["materials", "validate", "--json"])
+    assert bundled.exit_code == 0, bundled.stderr
+    assert json.loads(bundled.stdout) == {"valid": True, "record_count": len(load_calc_materials())}
+    path = tmp_path / "materials.yaml"
+    path.write_text("materials:\n  Test: {source: sample, supplier: mill}\n", encoding="utf-8")
+    assert "Test" in load_calc_materials(path)
+    strict = runner.invoke(app, ["materials", "validate", "--materials-file", str(path)])
+    assert strict.exit_code == 2
+    assert "supplier" in _error_payload(strict)["error"]["message"]
+
+
+def test_misspelled_qualification_cannot_release_buckling(tmp_path: Path) -> None:
+    request = json.loads((EXAMPLES / "cylinder_check.json").read_text())
+    request["material"] = {"type": "named", "name": "Test"}
+    path = tmp_path / "materials.yaml"
+    record = {
+        "source": "Test data", "failure_category": "ductile_metal",
+        "yield_strength_mpa": 250, "elastic_modulus_mpa": 70_000,
+        "poisson_ratio": 0.33, "proportional_limit_mpa": 180,
+    }
+    args = ["check", "--input", "-", "--materials-file", str(path)]
+    for key in ("buckling_data_qualification", "buckling_data_qualificaton", "qualification"):
+        data = {"materials": {"Test": {**record, key: "reference_only"}}}
+        path.write_text(json.dumps(data), encoding="utf-8")
+        result = runner.invoke(app, args, input=json.dumps(request))
+        if key == "buckling_data_qualification":
+            assert result.exit_code == 3
+        else:
+            assert result.exit_code == 2
+            error = _error_payload(result)["error"]
+            assert error["code"] == "invalid_material_database"
+            assert "buckling_data_qualification" in error["message"]
+
+
+def test_ring_shell_rejects_a_yield_strength_on_a_brittle_record(tmp_path: Path) -> None:
+    request = json.loads((EXAMPLES / "ring_shell_dtmb_17_spaces.json").read_text())
+    request["material"] = {"type": "named", "name": "Test"}
+    record = {
+        "source": "Test data", "failure_category": "brittle",
+        "elastic_modulus_mpa": 70_000, "poisson_ratio": 0.17, "yield_strength_mpa": 250,
+        "ultimate_compressive_strength_mpa": 1120, "ultimate_tensile_strength_mpa": 42,
+    }
+    path = tmp_path / "materials.yaml"
+    path.write_text(json.dumps({"materials": {"Test": record}}), encoding="utf-8")
+    result = runner.invoke(
+        app, ["run", "--input", "-", "--materials-file", str(path)], input=json.dumps(request),
+    )
+    assert result.exit_code == 2
+    error = _error_payload(result)["error"]
+    assert error["code"] == "invalid_material_database"
+    assert "brittle does not carry yield_strength_mpa" in error["message"]

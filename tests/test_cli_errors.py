@@ -793,3 +793,58 @@ def test_version_uses_package_version() -> None:
     except PackageNotFoundError:
         pytest.skip("pv-calc is not installed as a distribution here")
     assert installed == __version__
+
+@pytest.mark.parametrize("args", [
+    ["--unknown"], ["check", "--input"], ["check", "--unknown", "--json"],
+    ["tube", "size", "--unknown"],
+])
+def test_argument_errors_follow_the_json_error_contract(args: list[str]) -> None:
+    result = runner.invoke(app, args)
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert len(result.stderr.splitlines()) == 1
+    error = _error_payload(result)["error"]
+    assert error["code"] == "invalid_request"
+    assert error["message"]
+
+
+@pytest.mark.parametrize("options", [["--format", "text"], ["--format=text"]])
+def test_argument_errors_honor_text_format(options: list[str]) -> None:
+    result = runner.invoke(app, ["check", *options, "--unknown"])
+    assert result.exit_code == 2
+    assert result.stderr.startswith("error (invalid_request):")
+    assert "--unknown" in result.stderr
+
+
+def test_duplicate_pressure_cannot_replace_a_failed_load() -> None:
+    request = json.loads((EXAMPLES / "cylinder_check.json").read_text())
+    request["inputs"]["external_pressure"]["value"] = 10
+    args = ["check", "--input", "-", "--json"]
+    raw = json.dumps(request)
+    failed = runner.invoke(app, args, input=raw)
+    assert failed.exit_code == 1
+    fields = json.dumps(request["inputs"])
+    duplicate = raw.replace(fields, fields[:-1] + ', "external_pressure": {"value": 0.1, "unit": "MPa"}}')
+    result = runner.invoke(app, args, input=duplicate)
+    assert result.exit_code == 2
+    error = _error_payload(result)["error"]
+    assert error["code"] == "invalid_json"
+    assert "duplicate JSON key 'external_pressure'" in error["message"]
+
+
+@pytest.mark.parametrize("source", ["file", "stdin"])
+@pytest.mark.parametrize("command,example", [
+    (["cylinder"], "cylinder_check.json"),
+    (["tube", "size"], "tube_size_7_ksi.json"),
+    (["plate"], "plate_9_0384_ksi.json"),
+    (["smooth-buckling", "size"], "smooth_buckling_size_moderate.json"),
+])
+def test_display_units_work_with_input(command, example, source) -> None:
+    path = EXAMPLES / example
+    options = ["--format", "text", "--units", "us", "--input", "-" if source == "stdin" else str(path)]
+    data = path.read_text() if source == "stdin" else None
+    generic = runner.invoke(app, ["run", *options], input=data)
+    specific = runner.invoke(app, [*command, *options], input=data)
+    assert generic.exit_code == 0, generic.stderr
+    assert specific.exit_code == 0, specific.stderr
+    assert specific.stdout == generic.stdout

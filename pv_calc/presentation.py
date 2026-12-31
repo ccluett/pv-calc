@@ -107,8 +107,14 @@ def summarize_response(
         summary["assessment"] = {key: value for key, value in assess_response(payload, checks, minimum_margin).items() if key != "entries"}
         return summary
     result = payload.get("result", {})
-    if not result and "selected_results" in payload:
-        result = payload["selected_results"].get("tube", next(iter(payload["selected_results"].values()), {})).get("result", {})
+    selected = payload.get("selected_results", {})
+    if not result and selected:
+        # A sized cylinder shares one material and geometry. The tube carries
+        # the bore and outside radii, the buckling result the unsupported span.
+        result = {
+            **selected.get("smooth-buckling", {}).get("result", {}),
+            **selected.get("tube", {}).get("result", {}),
+        }
     if not result and "components" in payload:
         result = payload["components"].get("tube", {}).get("result", {})
     geometry = payload.get("geometry", {key: result[key] for key in (
@@ -132,6 +138,8 @@ def summarize_response(
     parts = [components.get("tube", {}), *components.get("closures", [])]
     shared = len({_material_name(part.get("material")) for part in parts if part.get("material")}) == 1
     material = payload.get("material", parts[0].get("material", {}) if shared else {})
+    if selected:
+        material = selected.get("tube", {}).get("material", {})
     if material:
         summary["material"] = {key: value for key, value in material.get("source", material).items() if key in {"name", "type", "database"}}
     summary["assessment"] = assess_response(payload, checks, minimum_margin)
@@ -651,7 +659,7 @@ def _ring_lines(result: dict[str, Any], checks: Sequence[dict[str, Any]], units:
     if collapse is not None:
         established = _number(collapse.get("collapse_pressure_mpa")) is not None
         rows.append(row("axisymmetric collapse, Lunchick", collapse.get("collapse_pressure_mpa"),
-                        ["perfect shell"] if established else ["closed form ends before first yield"],
+                        ["perfect shell"] if established else ["no first yield found below the beam-column limit"],
                         "axisymmetric_collapse_lunchick"))
         if _number(collapse.get("first_yield_pressure_mpa")) is not None:
             rows.append(row("mid-bay outer first yield, Lunchick", collapse["first_yield_pressure_mpa"], []))
@@ -786,7 +794,8 @@ def _render_batch(payload: dict[str, Any], summary: dict[str, Any], units: str) 
             continue
         row.append(child["assessment"]["status"].upper())
         if sized:
-            selected = next((value for key, value in child.get("sizing", {}).items() if key.startswith("selected_") and isinstance(value, dict) and "unit" in value), None)
+            sizing = child["sizing"]
+            selected = sizing[f"selected_{sizing['variable']}"]
             row.append(_qty(selected, units))
         views = {check["id"]: _check_view(response, check, units) for check in child["assessment"]["checks"]}
         if len(check_ids) == 1:

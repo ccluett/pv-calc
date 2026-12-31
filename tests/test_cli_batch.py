@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from pathlib import Path
 from typing import Any
 
@@ -624,7 +625,6 @@ def test_sweep_parses_the_materials_database_once(tmp_path: Path, monkeypatch) -
     """A batch invocation reads a named-material database once, not per point."""
     base = json.loads((EXAMPLES / "tube_9_0401_ksi.json").read_text(encoding="utf-8"))
     base["material"] = {"type": "named", "name": "Al-6061-T6"}
-    # A fresh path, so the count starts from a database no earlier test loaded.
     database = tmp_path / "materials.yaml"
     database.write_text(MATERIALS_FILE.read_text(encoding="utf-8"), encoding="utf-8")
     loads: list[Path] = []
@@ -665,11 +665,7 @@ def test_sweep_parses_the_materials_database_once(tmp_path: Path, monkeypatch) -
 
 
 def test_a_rewritten_materials_database_is_never_served_stale(tmp_path: Path) -> None:
-    """A later invocation reads the file's current content, not a cached parse.
-
-    The parse cache exists for batch operations; between invocations the file
-    can be edited, and its stat identity is what invalidates the entry.
-    """
+    """A new calculation reads the current file even if size and time match."""
     database = tmp_path / "materials.yaml"
 
     def _database_text(yield_strength_mpa: float) -> str:
@@ -707,7 +703,12 @@ def test_a_rewritten_materials_database_is_never_served_stale(tmp_path: Path) ->
 
     database.write_text(_database_text(400.0), encoding="utf-8")
     assert _reported_yield_mpa() == 400.0
-    # Different digits and length, so the mtime and the size both move.
+    original = database.stat()
+    replacement = tmp_path / "replacement.yaml"
+    replacement.write_text(_database_text(100.0), encoding="utf-8")
+    os.utime(replacement, ns=(original.st_atime_ns, original.st_mtime_ns))
+    replacement.replace(database)
+    assert _reported_yield_mpa() == 100.0
     database.write_text(_database_text(87.5), encoding="utf-8")
     assert _reported_yield_mpa() == 87.5
 

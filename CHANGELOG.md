@@ -9,6 +9,26 @@ model; both predate this changelog.
 
 ## [Unreleased]
 
+- Normalize common drawing units before evaluating geometry and stock bounds.
+  Equivalent inch and millimeter inputs now agree at the strict thin-shell
+  cutoff and the inclusive plate limits.
+- Apply the forward check's rounding tolerance to continuous and stock sizing,
+  including reassessment of selected thicknesses.
+- Read a supplied material database once per calculation. A replacement with
+  the same file size and modification time now takes effect on the next call.
+- Reject duplicate JSON and material YAML keys, misplaced buckling
+  qualifications and strengths incompatible with a named material's failure
+  category. `materials validate` also checks for unrecognized database fields.
+- Require `design_factor >= 1` in the Python depth conversion helper.
+- Report missing option values and unknown options as `invalid_request`
+  on stderr, with exit status 2.
+- Refine local peaks in ring-bay stress when searching for first yield.
+  A narrow crossing between pressure samples can now supply the advisory
+  axisymmetric collapse estimate.
+- Preserve the selected thickness when rendering a saved material comparison
+  and include the material and unsupported span in smooth-cylinder sizing
+  summaries. Model commands accept `--units` with text output and `--input`.
+
 ## [0.7.0] - 2026-11-21
 
 - Breaking: `design_factor` must be at least 1. A smaller factor set the

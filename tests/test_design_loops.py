@@ -11,6 +11,8 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from pv_calc.api import calculate
+from pv_calc.assessment import assess_response
 from pv_calc.contracts import (
     CALC_SCHEMA_VERSION,
     MaterialComparisonRequest,
@@ -408,3 +410,64 @@ def test_stock_sizing_metadata_matches_advertised_contract() -> None:
     assert validated.selection_scope == "stock_candidates"
     assert validated.stock_candidates is not None
     assert len(validated.stock_candidates) == 3
+
+@pytest.mark.parametrize("stock", [False, True], ids=["continuous", "stock"])
+def test_plate_sizing_and_forward_check_agree_at_the_upper_bound(stock: bool) -> None:
+    request = json.loads((EXAMPLES / "plate_size_deflection_limited.json").read_text())
+    request["material"]["properties"]["yield_strength"] = q(150, "MPa")
+    inputs = {
+        "free_radius": q(100), "boundary_condition": "fixed", "external_pressure": q(1.6, "MPa"),
+    }
+    forward = {
+        "schema_version": CALC_SCHEMA_VERSION, "model": "plate", "material": request["material"],
+        "inputs": {**inputs, "plate_thickness": q(10)},
+    }
+    # At 10 mm the exact bending stress is 120 MPa, giving a margin of 0.25.
+    assert assess_response(calculate(forward), minimum_margin=0.25)["status"] == "pass"
+    request["inputs"] = {
+        **inputs, "plate_thickness_bounds": {"lower": q(5), "upper": q(10)}, "minimum_margin": 0.25,
+    }
+    if stock:
+        request["inputs"]["stock_thicknesses"] = [q(10)]
+    response = calculate(request)
+    assert response["sizing"]["selected_plate_thickness"] == q(10)
+    assert response["sizing"]["selected_minimum_target_slack"] == 0.0
+    assert assess_response(response)["status"] == "pass"
+
+    request["inputs"]["minimum_margin"] = 0.250000001
+    assert assess_response(response, minimum_margin=0.250000001)["status"] == "fail"
+    with pytest.raises(CalcCliError) as exc:
+        calculate(request)
+    assert exc.value.code == "no_reliable_solution"
+
+
+def test_stock_bounds_are_inclusive_across_units() -> None:
+    request = json.loads((EXAMPLES / "tube_size_7_ksi.json").read_text())
+    request["inputs"].update(
+        internal_radius=q(50), external_pressure=q(0.2, "MPa"),
+        wall_thickness_bounds={"lower": q(2.286), "upper": q(5.08)},
+        stock_thicknesses=[
+            q(0.09, "in"), q(5), q(2.286), q(0.2, "in"),
+            q(math.nextafter(2.286, 0.0)), q(math.nextafter(5.08, math.inf)),
+        ],
+    )
+    sizing = calculate(request)["sizing"]
+    assert sizing["selected_wall_thickness"] == q(2.286)
+    assert [item["outcome"] for item in sizing["stock_candidates"]] == [
+        "meets_targets", "meets_targets", "meets_targets", "meets_targets",
+        "outside_bounds", "outside_bounds",
+    ]
+
+
+@pytest.mark.parametrize(("fixed", "radius"), [("internal_radius", 21.717), ("external_radius", 24.003)])
+def test_smooth_sizing_excludes_stock_at_the_thin_shell_limit(fixed, radius) -> None:
+    request = size_request(outer=fixed == "external_radius")
+    request["inputs"].update(
+        external_pressure=q(0.1, "MPa"), unsupported_length=q(500),
+        wall_thickness_bounds={"lower": q(2), "upper": q(3)},
+        stock_thicknesses=[q(0.09, "in"), q(2.28)],
+    )
+    request["inputs"][fixed] = q(radius)
+    sizing = calculate(request)["sizing"]
+    assert [item["outcome"] for item in sizing["stock_candidates"]] == ["unavailable", "meets_targets"]
+    assert sizing["selected_wall_thickness"] == q(2.28)

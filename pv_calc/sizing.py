@@ -5,9 +5,9 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Literal, cast
 
+from pv_calc.assessment import margin_meets_target
 from pv_calc.contracts import (
     CALC_SCHEMA_VERSION,
     PLATE_SIZE_OPERATION_VERSION,
@@ -58,8 +58,9 @@ from pv_calc.pressure_vessel import (
     FlatCircularPlateResult,
     SmoothCylinderBucklingResult,
     TubeStressResult,
+    shell_mid_surface_radius,
 )
-from pv_calc.resolve import ResolvedMaterial, _resolve_material
+from pv_calc.resolve import MaterialSource, ResolvedMaterial, _resolve_material
 from pv_calc.serialize import _json_text, _response, _serialize_result
 
 _SIZING_MAX_BISECTION_ITERATIONS = 100
@@ -111,9 +112,14 @@ def _target_slack(sample: _SizingSample, check_targets: Mapping[str, float]) -> 
     the same number this is the minimum margin shifted by it, which is what
     both wall-thickness operations ask for.
     """
-    return min(
-        margin - check_targets[name] for name, margin in sample.check_margins.items()
-    )
+    # Preserve the measured margins. A shortfall inside the same equality
+    # tolerance as the forward check has zero decision slack.
+    def slack(margin: float, target: float) -> float:
+        if margin < target and margin_meets_target(margin, target):
+            return 0.0
+        return margin - target
+
+    return min(slack(margin, check_targets[name]) for name, margin in sample.check_margins.items())
 
 
 @dataclass(frozen=True)
@@ -751,7 +757,7 @@ def _solve_tube_wall_thickness(
     return results[solution.selected.thickness_mm], metadata, _stock_metadata(solution)
 
 
-def _evaluate_tube_size(request: TubeSizeRequest, materials_file: Path | None) -> dict[str, Any]:
+def _evaluate_tube_size(request: TubeSizeRequest, materials_file: MaterialSource) -> dict[str, Any]:
     material = _resolve_material(request.material, materials_file)
     lower_bound_mm = _to_unit(
         request.inputs.wall_thickness_bounds.lower,
@@ -972,7 +978,7 @@ def _plate_sizing_error_details(
 
 def _evaluate_plate_size(
     request: PlateSizeRequest,
-    materials_file: Path | None,
+    materials_file: MaterialSource,
 ) -> dict[str, Any]:
     material = _resolve_material(request.material, materials_file)
     # Fail fast, before bounds validation: every sample reads these constants.
@@ -1496,7 +1502,7 @@ def _smooth_buckling_sizing_error_details(
 
 def _evaluate_smooth_buckling_size(
     request: SmoothBucklingSizeRequest,
-    materials_file: Path | None,
+    materials_file: MaterialSource,
 ) -> dict[str, Any]:
     material = _resolve_material(request.material, materials_file)
     # Fail fast, before bounds validation: every sample reads these constants.
@@ -1543,10 +1549,9 @@ def _evaluate_smooth_buckling_size(
             external_pressure_mpa=external_pressure_mpa,
             # One cylinder: the buckling model's shell mid-surface radius is the
             # tube model's mean radius at this same wall thickness.
-            shell_mid_surface_radius_mm=(
-                external_radius_mm - 0.5 * wall_thickness_mm
-                if external_radius_mm is not None
-                else cast(float, internal_radius_mm) + 0.5 * wall_thickness_mm
+            shell_mid_surface_radius_mm=shell_mid_surface_radius(
+                external_radius_mm if external_radius_mm is not None else cast(float, internal_radius_mm),
+                wall_thickness_mm, external=external_radius_mm is not None,
             ),
             wall_thickness_mm=wall_thickness_mm,
             unsupported_length_mm=unsupported_length_mm,

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-from pathlib import Path
 from typing import Any, Literal
 
 from pv_calc.contracts import (
@@ -58,6 +57,8 @@ from pv_calc.pressure_vessel import (
     smooth_cylinder_external_pressure_buckling,
 )
 from pv_calc.resolve import (
+    MaterialSource,
+    material_snapshot,
     ResolvedMassMaterial,
     ResolvedMaterial,
     _resolve_mass_material,
@@ -91,7 +92,7 @@ def _calculate_tube_result(
         raise CalcCliError("unevaluable_model", str(exc)) from exc
 
 
-def _evaluate_tube(request: TubeRequest, materials_file: Path | None) -> dict[str, Any]:
+def _evaluate_tube(request: TubeRequest, materials_file: MaterialSource) -> dict[str, Any]:
     material = _resolve_material(request.material, materials_file)
     result = _calculate_tube_result(
         external_pressure_mpa=_to_unit(
@@ -180,7 +181,7 @@ def _calculate_plate_result(
         raise CalcCliError("unevaluable_model", str(exc)) from exc
 
 
-def _evaluate_plate(request: PlateRequest, materials_file: Path | None) -> dict[str, Any]:
+def _evaluate_plate(request: PlateRequest, materials_file: MaterialSource) -> dict[str, Any]:
     material = _resolve_material(request.material, materials_file)
     # Fail fast, before input conversion: the sizing operations check in the
     # same order, so a doubly-invalid request reports the same code on both.
@@ -229,7 +230,7 @@ def _evaluate_plate(request: PlateRequest, materials_file: Path | None) -> dict[
 
 def _evaluate_hemisphere(
     request: HemisphereRequest,
-    materials_file: Path | None,
+    materials_file: MaterialSource,
 ) -> dict[str, Any]:
     material = _resolve_material(request.material, materials_file)
     elastic_modulus_mpa, poisson_ratio = material.elastic_constants_mpa("hemisphere")
@@ -309,7 +310,7 @@ def _calculate_smooth_buckling_result(
 
 def _evaluate_smooth_buckling(
     request: SmoothBucklingRequest,
-    materials_file: Path | None,
+    materials_file: MaterialSource,
 ) -> dict[str, Any]:
     material = _resolve_material(request.material, materials_file)
     # Fail fast, before input conversion: the sizing operations check in the
@@ -359,7 +360,7 @@ def _evaluate_smooth_buckling(
 
 def _evaluate_ring_shell(
     request: RingShellRequest,
-    materials_file: Path | None,
+    materials_file: MaterialSource,
 ) -> dict[str, Any]:
     material = _resolve_material(request.material, materials_file)
     elastic_modulus_mpa, poisson_ratio = material.elastic_constants_mpa("ring-shell")
@@ -422,7 +423,7 @@ def _evaluate_ring_shell(
 
 def _evaluate_mass_properties(
     request: MassPropertiesRequest,
-    materials_file: Path | None,
+    materials_file: MaterialSource,
 ) -> dict[str, Any]:
     material = _resolve_mass_material(request.material, materials_file)
     if material.density_kg_per_m3 is None:
@@ -665,7 +666,7 @@ def _axis_quantities(
 def _evaluate_single_request(
     model: str,
     payload: dict[str, Any],
-    materials_file: Path | None,
+    materials_file: MaterialSource,
 ) -> dict[str, Any]:
     """Validate and evaluate one forward or sizing request."""
     if model not in (*FORWARD_MODELS, "mass-properties"):
@@ -749,8 +750,9 @@ def _depth_to_pressure_payload(
     }
 
 
-def _evaluate_sweep(request: SweepRequest, materials_file: Path | None) -> dict[str, Any]:
+def _evaluate_sweep(request: SweepRequest, materials_file: MaterialSource) -> dict[str, Any]:
     inputs = request.inputs
+    materials_file = material_snapshot(materials_file)
     base = request.request.model_dump(mode="json")
     if isinstance(inputs, DepthSweepInputs):
         depth_inputs: DepthSweepInputs | None = inputs
@@ -897,8 +899,9 @@ def _sized_design_properties(
 
 def _evaluate_material_comparison(
     request: MaterialComparisonRequest,
-    materials_file: Path | None,
+    materials_file: MaterialSource,
 ) -> dict[str, Any]:
+    materials_file = material_snapshot(materials_file)
     base = request.request.model_dump(mode="json")
     mass_inputs = (
         request.inputs.mass_properties.model_dump(mode="json")
