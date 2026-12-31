@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from typing import Literal
 
@@ -113,32 +114,43 @@ class ResolvedMassMaterial:
     density_kg_per_m3: float | None
 
 
-# Parsed databases keyed by resolved path plus stat identity (mtime_ns and
-# size), so a batch operation reads its unchanged file once while an edited,
-# replaced, or deleted file is never served stale. A rewrite preserving both
-# the size and the nanosecond mtime would be missed; no editor or filesystem
-# this package supports produces one.
-_LOADED_DATABASES: dict[tuple[Path, int, int], dict[str, CalcMaterial]] = {}
+@dataclass
+class _MaterialDatabase:
+    """One lazy snapshot shared by all components and points of a calculation."""
+
+    path: Path
+
+    @cached_property
+    def records(self) -> dict[str, CalcMaterial]:
+        return load_calc_materials(self.path)
+
+
+MaterialSource = Path | _MaterialDatabase | None
 _BUNDLED_DATABASE: dict[str, CalcMaterial] | None = None
+
+
+def material_snapshot(source: MaterialSource) -> _MaterialDatabase | None:
+    """Share an existing snapshot when a batch evaluates a nested cylinder."""
+    if source is None or isinstance(source, _MaterialDatabase):
+        return source
+    return _MaterialDatabase(Path(source))
 
 
 def _load_named_material(
     name: str,
-    materials_file: Path | None,
+    materials_file: MaterialSource,
 ) -> tuple[CalcMaterial, str]:
     global _BUNDLED_DATABASE
-    database = str(materials_file) if materials_file is not None else BUNDLED_MATERIAL_DATABASE
+    snapshot = material_snapshot(materials_file)
     try:
-        if materials_file is None:
+        if snapshot is None:
+            database = BUNDLED_MATERIAL_DATABASE
             if _BUNDLED_DATABASE is None:
                 _BUNDLED_DATABASE = load_calc_materials()
             materials = _BUNDLED_DATABASE
         else:
-            stat = Path(materials_file).stat()
-            key = (Path(materials_file).resolve(), stat.st_mtime_ns, stat.st_size)
-            if key not in _LOADED_DATABASES:
-                _LOADED_DATABASES[key] = load_calc_materials(materials_file)
-            materials = _LOADED_DATABASES[key]
+            database = str(snapshot.path)
+            materials = snapshot.records
     except (OSError, ValueError, YAMLError) as exc:
         raise CalcCliError("invalid_material_database", str(exc)) from exc
     try:
@@ -161,7 +173,7 @@ def _resolve_material(
         | ExplicitCylinderMaterialInput
         | ExplicitBucklingMaterialInput
     ),
-    materials_file: Path | None,
+    materials_file: MaterialSource,
 ) -> ResolvedMaterial:
     if isinstance(material, NamedMaterialInput):
         named, database = _load_named_material(material.name, materials_file)
@@ -253,7 +265,7 @@ def _resolve_material(
 
 def _resolve_mass_material(
     material: NamedMaterialInput | ExplicitMassMaterialInput,
-    materials_file: Path | None,
+    materials_file: MaterialSource,
 ) -> ResolvedMassMaterial:
     if isinstance(material, NamedMaterialInput):
         named, database = _load_named_material(material.name, materials_file)

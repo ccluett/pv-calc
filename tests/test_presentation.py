@@ -787,3 +787,28 @@ def test_selected_stock_sizing_boundary_retains_solver_decision() -> None:
     assert response["sizing"]["selected_check_margins"]["smooth_cylinder_buckling"] == 1.1
     assert summarize_response(response)["assessment"]["status"] == "pass"
     assert assess_response(response, minimum_margin=1.2)["status"] == "fail"
+
+def test_sized_comparison_renders_the_wall_after_json_key_sorting() -> None:
+    response = calculate({
+        "schema_version": CALC_SCHEMA_VERSION,
+        "model": "compare-materials",
+        "request": json.loads((EXAMPLES / "smooth_buckling_size_moderate.json").read_text()),
+        "inputs": {"materials": ["Al-6061-T6", "Ti-6Al-4V"]},
+    })
+    text = render_text(response)
+    assert "4.262 mm" in _line(text, "Al-6061-T6")
+    assert "3.471 mm" in _line(text, "Ti-6Al-4V")
+    assert render_text(json.loads(json.dumps(response, sort_keys=True))) == text
+
+
+def test_smooth_sizing_retains_material_and_span() -> None:
+    request = json.loads((EXAMPLES / "smooth_buckling_size_moderate.json").read_text())
+    response = calculate(request)
+    name = request["material"]["name"]
+    summary = summarize_response(response)
+    assert summary["material"]["name"] == name
+    assert summary["geometry"]["unsupported_length_mm"] == request["inputs"]["unsupported_length"]
+    assert {row["material"] for row in csv.DictReader(io.StringIO(render_csv(response)))} == {name}
+    text = render_text(response)
+    assert name in text
+    assert "unsupported length 700 mm" in text

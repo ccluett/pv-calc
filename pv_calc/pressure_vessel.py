@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Any, Literal, get_args
 
 from pv_calc.ring_section import rectangular_ring_section_properties
@@ -1061,6 +1062,41 @@ def _validated_poisson_ratio(poisson_ratio: float) -> float:
     return value
 
 
+def _geometry_ratio(length: float, thickness: float, *limits: float) -> float:
+    """Recognize exact decimal equality at a geometric limit.
+
+    For example, 4.7 / 0.47 rounds above 10 in binary. Check only nearby
+    quotients and leave computed dimensions such as 100 / 6 in their native
+    precision unless their decimal values give exact equality.
+    """
+    ratio = length / thickness
+    for limit in limits:
+        if abs(ratio - limit) <= 4 * math.ulp(limit):
+            if Fraction(str(length)) == Fraction(limit) * Fraction(str(thickness)):
+                return limit
+    return ratio
+
+
+def _thin_shell_wall_limit(radius_mm: float, *, external: bool) -> Fraction:
+    """Use the same exact decimal wall limit for forward checks and sizing."""
+    ratio = SMOOTH_CYLINDER_MIN_RADIUS_THICKNESS_RATIO + (0.5 if external else -0.5)
+    return Fraction(str(radius_mm)) / Fraction(ratio)
+
+
+def shell_mid_surface_radius(
+    radius_mm: float, wall_mm: float, *, external: bool = False,
+) -> float:
+    """Derive the mean radius without moving a shell across the thin-wall gate."""
+    offset = -0.5 if external else 0.5
+    radius = radius_mm + offset * wall_mm
+    limit = SMOOTH_CYLINDER_MIN_RADIUS_THICKNESS_RATIO
+    if abs(radius / wall_mm - limit) <= 4 * math.ulp(limit):
+        wall = Fraction(str(wall_mm))
+        if wall == _thin_shell_wall_limit(radius_mm, external=external):
+            return float(Fraction(limit) * wall)
+    return radius
+
+
 def _positive_finite(value: Any, name: str) -> float:
     if isinstance(value, bool):
         raise ValueError(f"{name} must be numeric")
@@ -1265,8 +1301,8 @@ def closed_end_tube_stress(
     missing_elastic_properties = bool(displacement_violations)
 
     external_radius = internal_radius + thickness
-    mean_radius = internal_radius + 0.5 * thickness
-    radius_ratio = mean_radius / thickness
+    mean_radius = shell_mid_surface_radius(internal_radius, thickness)
+    radius_ratio = _geometry_ratio(mean_radius, thickness, TUBE_THIN_WALL_MEAN_RADIUS_RATIO)
     # Factoring the difference avoids subtracting nearly equal squared radii
     # as the wall thins. Lamé's solution has no thin-wall branch boundary.
     radius_squared_difference = thickness * (external_radius + internal_radius)
@@ -1469,8 +1505,8 @@ def hemispherical_head_external_pressure(
         raise ValueError("force_thick must be a boolean")
 
     external_radius = internal_radius + thickness
-    mean_radius = internal_radius + thickness / 2.0
-    radius_ratio = mean_radius / thickness
+    mean_radius = shell_mid_surface_radius(internal_radius, thickness)
+    radius_ratio = _geometry_ratio(mean_radius, thickness, HEMISPHERE_THIN_WALL_MEAN_RADIUS_RATIO)
     # Factor b^3 - a^3 so the exact solution also remains well conditioned
     # at geometries formerly sent to the membrane approximation.
     denominator = thickness * (
@@ -1741,7 +1777,11 @@ def flat_circular_plate(
         raise ValueError("outside_radius_mm must exceed free_radius_mm")
 
     free_diameter = 2.0 * free_radius
-    diameter_thickness_ratio = free_diameter / thickness
+    bending_minimum_ratio = FLAT_CIRCULAR_PLATE_BENDING_MINIMUM_RATIO[boundary_condition]
+    deflection_minimum_ratio = FLAT_CIRCULAR_PLATE_DEFLECTION_MINIMUM_RATIO[boundary_condition]
+    diameter_thickness_ratio = _geometry_ratio(
+        free_diameter, thickness, bending_minimum_ratio, deflection_minimum_ratio,
+    )
     flexural_rigidity = elastic_modulus * thickness**3 / (12.0 * (1.0 - poisson**2))
     radius_thickness_squared = (free_radius / thickness) ** 2
 
@@ -1808,10 +1848,6 @@ def flat_circular_plate(
         )
     deflection_thickness_ratio = maximum_deflection / thickness
     estimate_thickness_ratio = shear_corrected_deflection / thickness
-    bending_minimum_ratio = FLAT_CIRCULAR_PLATE_BENDING_MINIMUM_RATIO[boundary_condition]
-    deflection_minimum_ratio = FLAT_CIRCULAR_PLATE_DEFLECTION_MINIMUM_RATIO[
-        boundary_condition
-    ]
     poisson_band_low, poisson_band_high = FLAT_CIRCULAR_PLATE_POISSON_EVIDENCE_BAND
     poisson_in_band = poisson_band_low <= poisson <= poisson_band_high
     poisson_band_violation = (
@@ -2746,7 +2782,7 @@ def smooth_cylinder_external_pressure_buckling(
     if load_case not in {"lateral_only", "hydrostatic_closed_end"}:
         raise ValueError("load_case must be lateral_only or hydrostatic_closed_end")
 
-    radius_thickness = r_mm / t_mm
+    radius_thickness = _geometry_ratio(r_mm, t_mm, SMOOTH_CYLINDER_MIN_RADIUS_THICKNESS_RATIO)
     length_radius = length_mm / r_mm
     stress_basis: Literal[
         "unstiffened_membrane_p_r_over_t",
@@ -3329,6 +3365,57 @@ def ring_bay_beam_column_stress(
     )
 
 
+def _yield_near_peak(
+    stress: Callable[[float], float], strength: float, low: float, high: float,
+) -> float | None:
+    """Narrow a local maximum until we reach yield or the probes round together."""
+    while True:
+        third = (high - low) / 3.0
+        left, right = low + third, high - third
+        if not low < left < right < high:
+            return None
+        left_stress = stress(left)
+        if left_stress >= strength:
+            return left
+        right_stress = stress(right)
+        if right_stress >= strength:
+            return right
+        if left_stress < right_stress:
+            low = left
+        else:
+            high = right
+
+
+def _first_yield_bracket(
+    stress: Callable[[float], float], strength: float, limit_mpa: float,
+) -> tuple[float, float] | None:
+    """Find a rising crossing, resolving local maxima in pressure order.
+
+    A long bay can reach yield and unload between successive pressure samples.
+    Refine each sampled maximum before moving on to a later crossing. The last
+    interval can also contain a peak with no following sample.
+    """
+    step = limit_mpa * (1.0 - 1.0e-9) / RING_BAY_FIRST_YIELD_GRID_STEPS
+    previous = 0.0
+    rising = False
+    for index in range(1, RING_BAY_FIRST_YIELD_GRID_STEPS + 1):
+        pressure = index * step
+        current = stress(pressure)
+        if current >= strength:
+            return (index - 1) * step, pressure
+        if rising and current <= previous:
+            start = (index - 2) * step
+            upper = _yield_near_peak(stress, strength, start, pressure)
+            if upper is not None:
+                return start, upper
+        rising = current > previous
+        previous = current
+
+    start = (RING_BAY_FIRST_YIELD_GRID_STEPS - 1) * step
+    upper = _yield_near_peak(stress, strength, start, RING_BAY_FIRST_YIELD_GRID_STEPS * step)
+    return (start, upper) if upper is not None else None
+
+
 def ring_bay_axisymmetric_collapse(
     *,
     yield_strength_mpa: float,
@@ -3350,9 +3437,8 @@ def ring_bay_axisymmetric_collapse(
     DAPS4 does, carries the plastic reserve to three hinges: P_c = phi3 P_y.
     The derivation assumes the mid-bay bending adds compression at the outer
     surface, and phi3 >= 1 there; a long bay, beyond about theta = 7, reverses
-    that bending and phi3 falls just below 1, which the result flags. When
-    gamma reaches 1 before first yield the closed form ends first and the
-    collapse pressure is withheld.
+    that bending and phi3 falls just below 1, which the result flags. The
+    collapse pressure is withheld if no crossing is found below gamma = 1.
     """
     fy_mpa = _positive_finite(yield_strength_mpa, "yield_strength_mpa")
     r_mm, t_mm, spacing_mm, width_mm, area_mm2, centroid_mm, e_mpa, v = _ring_bay_inputs(
@@ -3381,17 +3467,10 @@ def ring_bay_axisymmetric_collapse(
             ring_stress_radius_mm=r_mm,  # the ring stress is not used here
         )
 
-    # In a long bay the outer mid-bay stress can peak and fall again before
-    # gamma reaches 1, so bracket the first grid step that reaches yield.
-    limit_step = limit_mpa * (1.0 - 1.0e-9) / RING_BAY_FIRST_YIELD_GRID_STEPS
-    lower = 0.0
-    upper = 0.0
-    for step in range(1, RING_BAY_FIRST_YIELD_GRID_STEPS + 1):
-        upper = limit_step * step
-        if bay(upper).midbay.von_mises_outer_mpa >= fy_mpa:
-            break
-        lower = upper
-    else:
+    bracket = _first_yield_bracket(
+        lambda pressure: bay(pressure).midbay.von_mises_outer_mpa, fy_mpa, limit_mpa,
+    )
+    if bracket is None:
         return RingAxisymmetricCollapseResult(
             source_reference=RING_SHELL_COLLAPSE_SOURCE,
             status="withheld_beam_column_limit",
@@ -3401,6 +3480,7 @@ def ring_bay_axisymmetric_collapse(
             plastic_reserve_factor_phi3=None,
             collapse_pressure_mpa=None,
         )
+    lower, upper = bracket
     for _ in range(200):
         middle = lower + 0.5 * (upper - lower)
         if middle <= lower or middle >= upper:
@@ -3516,7 +3596,8 @@ def ring_stiffened_shell_external_pressure(
     torsional_constant_mm4 = float(section["ring_torsional_constant_mm4"])
 
     validity_violations: list[str] = []
-    if r_mm / t_mm <= RING_SHELL_MIN_RADIUS_THICKNESS_RATIO:
+    radius_ratio = _geometry_ratio(r_mm, t_mm, RING_SHELL_MIN_RADIUS_THICKNESS_RATIO)
+    if radius_ratio <= RING_SHELL_MIN_RADIUS_THICKNESS_RATIO:
         validity_violations.append(
             "shell_mid_surface_radius_mm / wall_thickness_mm must be > 10 for the "
             "shared Roark thin-shell overlap gate; NASA states a thin-shell "

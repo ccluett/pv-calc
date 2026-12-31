@@ -100,7 +100,16 @@ with `--material NAME` from the bundled reference records. An explicit
 ```bash
 pv-calc materials list --format text
 pv-calc materials show Al-6061-T6 --format json
+pv-calc materials validate --materials-file materials.yaml
 ```
+
+Each calculation reads a supplied database once and shares it across all
+components and batch entries. The next calculation reads the current file.
+Duplicate keys, misplaced buckling qualifications and strengths from a
+different failure category are errors. Use `materials validate` to check
+for unrecognized fields, including metadata ignored during calculations.
+Validation checks the record format. The designer remains responsible for
+the data's suitability for the part.
 
 The record's `failure_category` selects the strength and failure criterion.
 A `ductile_metal` is checked by
@@ -133,10 +142,11 @@ buckling inputs are qualified or reference-only.
 
 Use the same unit-bearing forward, sizing, sweep, or comparison request from
 Python through `calculate`. It returns a JSON-serializable dictionary without
-mutating the request:
+mutating the request. Use `assess_response` for the same decision as `check`.
 
 ```python
 from pv_calc.api import calculate
+from pv_calc.assessment import assess_response
 
 request = {
     "schema_version": "5.0.0",
@@ -150,7 +160,7 @@ request = {
     "material": {"type": "named", "name": "Al-6061-T6"},
 }
 response = calculate(request)
-print(response["assessment"]["status"])
+print(assess_response(response)["status"])
 ```
 
 The individual kernels remain plain Python functions in MPa and mm in
@@ -175,11 +185,12 @@ typed request objects and an optional `materials_file` override.
 | `compare-materials` | One forward or sizing request against an ordered list of named materials |
 | `run --input FILE` | Any forward, sizing, sweep, or comparison request |
 | `check --input FILE` | Acceptance assessment with pass/fail/indeterminate exit status |
-| `materials list/show` | Bundled or supplied records, provenance, and input availability |
+| `materials list/show/validate` | Inspect records and provenance or validate a database |
 | `describe MODEL` | The model's versioned input/output contract |
 
 Every calculation takes `--input FILE` (or `-` for stdin) for the
-same request as JSON; `pv-calc describe MODEL --json` prints the contract that
+same request as JSON. Object keys must be unique.
+`pv-calc describe MODEL --json` prints the contract that
 request must satisfy, and `pv-calc COMMAND --help` lists the options. The
 tube, plate, hemisphere, smooth-buckling, and cylinder commands also take
 `--fluid-density` and `--gravity` to report the body's weight in air and in
@@ -207,6 +218,7 @@ From a checkout:
 ```bash
 pv-calc run --input examples/cylinder_housing.json --format text
 pv-calc check --input examples/cylinder_check.json --format summary
+pv-calc cylinder --input examples/cylinder_check.json --format text --units us
 pv-calc check --input examples/cylinder_check.json --check smooth_cylinder_buckling
 ```
 
@@ -274,8 +286,8 @@ empty; `message` always says what went wrong. The codes:
 
 | Code | Cause |
 |---|---|
-| `input_read_error`, `invalid_json` | `--input` cannot be read, or is not JSON |
-| `invalid_request` | the request does not satisfy the model's contract, including a missing option; `details` lists each pydantic error with its `location` |
+| `input_read_error`, `invalid_json` | Unreadable input, malformed JSON or repeated keys |
+| `invalid_request` | Invalid command-line arguments or a request outside the model's contract. Schema errors include a `location` in `details`. |
 | `invalid_quantity`, `invalid_number`, `incompatible_unit` | a quantity has an unknown unit, or a command-line quantity has no unit or no finite value (in a JSON request, those two are `invalid_request`); a plain number is not numeric or finite; a quantity's unit has the wrong dimension |
 | `missing_input` | a request-file operation was run without `--input` |
 | `input_source_conflict`, `material_source_conflict`, `missing_material_source`, `axis_source_conflict` | `--input` beside option values; both or neither of `--material` and explicit properties; two sweep axes |

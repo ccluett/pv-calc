@@ -31,6 +31,15 @@ RING_SHELL_INTER_RING_SUPPORT_REASON = (
 _EQUALITY_TOLERANCE = 1e-12
 
 
+def _meets_target(demand: float, capacity: float, required_margin: float) -> bool:
+    return demand * (1.0 + required_margin) <= capacity * (1.0 + _EQUALITY_TOLERANCE)
+
+
+def margin_meets_target(margin: float, target: float) -> bool:
+    """Apply the same relative tolerance to a capacity/demand ratio in sizing."""
+    return _meets_target(1.0, 1.0 + margin, target)
+
+
 @dataclass(frozen=True)
 class _CheckDecision:
     status: Literal["pass", "fail", "indeterminate"]
@@ -69,13 +78,12 @@ def check_decision(
         elif status_at_target == "fail":
             status = "fail"
         else:
-            required = demand * (1.0 + required_margin)
-            status = "pass" if required <= capacity * (1.0 + _EQUALITY_TOLERANCE) else "fail"
+            status = "pass" if _meets_target(demand, capacity, required_margin) else "fail"
         return _CheckDecision(status, True)
     upper_bound_failure = (
         demand is not None and demand >= 0.0
         and upper_bound is not None and upper_bound >= 0.0
-        and upper_bound * (1.0 + _EQUALITY_TOLERANCE) < demand * (1.0 + required_margin)
+        and not _meets_target(demand, upper_bound, required_margin)
     )
     return _CheckDecision(
         "fail" if upper_bound_failure else "indeterminate", False, upper_bound_failure,
@@ -146,7 +154,7 @@ def _check(
     return check
 
 
-def _smooth_buckling_elastic_upper_bound(result: dict[str, Any]) -> Any:
+def smooth_buckling_elastic_upper_bound(result: dict[str, Any]) -> float | None:
     if result.get("capacity_status") not in BUCKLING_ELASTIC_UPPER_BOUND_STATUSES:
         return None
     candidates = [
@@ -155,7 +163,7 @@ def _smooth_buckling_elastic_upper_bound(result: dict[str, Any]) -> Any:
         if candidate.get("applicable")
         and _number(candidate.get("correlated_critical_pressure_mpa")) is not None
     ]
-    return candidates[0] if len(candidates) == 1 else None
+    return _number(candidates[0]) if len(candidates) == 1 else None
 
 
 def hemisphere_elastic_upper_bound(result: dict[str, Any]) -> float | None:
@@ -197,7 +205,7 @@ def _result_checks(payload: dict[str, Any]) -> list[dict[str, Any]]:
                 *result.get("validity_violations", []),
                 *result.get("release_gate_violations", []),
             ],
-            upper_bound=_smooth_buckling_elastic_upper_bound(result),
+            upper_bound=smooth_buckling_elastic_upper_bound(result),
         )]
     if model == "hemisphere":
         return [
@@ -360,7 +368,7 @@ def assess_response(
         if check.get("status") in {"pass", "fail"} and target == original_target:
             status_at_target = check["status"]
         elif selected_margin is not None and target == declared_target:
-            status_at_target = "pass" if selected_margin >= target else "fail"
+            status_at_target = "pass" if margin_meets_target(selected_margin, target) else "fail"
         decision = check_decision(
             demand=demand, capacity=capacity,
             applicability=check.get("applicability", "unavailable"),

@@ -1,26 +1,56 @@
 """Named-material loading for the pv-calc surface.
 
-The calculator validates only the properties it reads and ignores the rest, so
-one ``materials.yaml`` can serve a stricter consumer at the same time, while a
-calculator-only database needs no ultimate-strength data and needs a density
-only for the mass-properties operation.
+Shared databases can carry unrelated metadata. Qualification fields and
+category-specific strengths are checked even when a calculation needs only
+part of a record.
 """
 
 from __future__ import annotations
 
 import math
+from collections.abc import Hashable
 from importlib.resources import files
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import yaml
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
+from pv_calc.contracts import CATEGORY_STRENGTHS, STRENGTH_FIELDS
 from pv_calc.pressure_vessel import FLAT_CIRCULAR_PLATE_POISSON_EVIDENCE_BAND
 from pv_calc.schemas import BucklingDataQualification, MaterialFailureCategory
 
 
 BUNDLED_MATERIAL_DATABASE = "bundled:pv_calc/data/materials.yaml"
+
+
+class _MaterialLoader(yaml.SafeLoader):
+    """Reject duplicate keys before PyYAML reduces a mapping to a dictionary."""
+
+    def __init__(self, stream: Any) -> None:
+        super().__init__(stream)
+        self._flattened: set[yaml.MappingNode] = set()
+
+    def flatten_mapping(self, node: yaml.MappingNode) -> None:
+        # PyYAML expands merges in place. An alias can revisit a mapping
+        # whose inherited defaults now appear alongside explicit overrides.
+        if node in self._flattened:
+            return
+        self._flattened.add(node)
+        # Keep only the original keys, but let SafeLoader resolve special
+        # scalar tags such as '=' before constructing their Python values.
+        explicit_keys = [key for key, _ in node.value]
+        super().flatten_mapping(node)
+        seen: set[tuple[bool, Hashable]] = set()
+        for key_node in explicit_keys:
+            # A quoted '<<' is an ordinary string, distinct from a merge.
+            is_merge = key_node.tag == "tag:yaml.org,2002:merge"
+            key = "<<" if is_merge else self.construct_object(key_node)
+            if not isinstance(key, Hashable):
+                raise ValueError("material database keys must be hashable")
+            if (is_merge, key) in seen:
+                raise ValueError(f"duplicate YAML key {key!r} on line {key_node.start_mark.line + 1}")
+            seen.add((is_merge, key))
 
 
 class CalcMaterial(BaseModel):
@@ -130,6 +160,12 @@ class CalcMaterial(BaseModel):
 
     @model_validator(mode="after")
     def material_relationships(self) -> "CalcMaterial":
+        if self.failure_category is not None:
+            allowed = CATEGORY_STRENGTHS[self.failure_category]
+            for strength in STRENGTH_FIELDS:
+                field = f"{strength}_mpa"
+                if strength not in allowed and getattr(self, field) is not None:
+                    raise ValueError(f"{self.failure_category} does not carry {field}")
         if (
             self.proportional_limit_mpa is not None
             and self.yield_strength_mpa is not None
@@ -148,17 +184,22 @@ class CalcMaterial(BaseModel):
         return self
 
 
-def load_calc_materials(path: str | Path | None = None) -> dict[str, CalcMaterial]:
+def load_calc_materials(
+    path: str | Path | None = None, *, strict: bool = False,
+) -> dict[str, CalcMaterial]:
     """Load an explicit database, or the package's reference records.
 
     The default is independent of the working directory. Supplying a path
     always selects that file; an unreadable override never falls back.
+    Strict validation also reports fields unrelated to the calculator.
     """
     source = Path(path) if path is not None else files("pv_calc").joinpath("data/materials.yaml")
     with source.open("r", encoding="utf-8") as handle:
-        data = yaml.safe_load(handle) or {}
+        data = yaml.load(handle, Loader=_MaterialLoader) or {}
     if not isinstance(data, dict):
         raise ValueError("materials file must contain a mapping")
+    if strict and data.keys() - {"materials"}:
+        raise ValueError("only 'materials' is allowed at the top level")
     raw_materials = data.get("materials", {})
     if not isinstance(raw_materials, dict) or not raw_materials:
         raise ValueError("materials file must contain a non-empty materials mapping")
@@ -171,6 +212,22 @@ def load_calc_materials(path: str | Path | None = None) -> dict[str, CalcMateria
             raise ValueError(
                 f"material name {name!r} must be a string; quote it in the file"
             )
+        if isinstance(raw, dict):
+            for key, value in raw.items():
+                if key in CalcMaterial.model_fields:
+                    continue
+                # An unknown qualification must never take the default for
+                # an absent one. Other consumers can still store metadata.
+                qualification = isinstance(value, str) and value.strip().lower() in get_args(
+                    BucklingDataQualification
+                )
+                if str(key).lower().startswith("buckling_") or qualification:
+                    raise ValueError(
+                        f"material {name!r} has unknown field {key!r}, "
+                        "use 'buckling_data_qualification' for buckling data"
+                    )
+                if strict and key != "ultimate_strength_mpa":
+                    raise ValueError(f"material {name!r} has unknown field {key!r}")
         materials[name] = CalcMaterial.model_validate(raw)
     return materials
 

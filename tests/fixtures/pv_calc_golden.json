@@ -11274,7 +11274,7 @@
       "torsion_changes_governing_mode": false,
       "torsion_ideal_pressure_effect_mpa": {
         "unit": "MPa",
-        "value": 0.00314652568317
+        "value": 0.00314652568316
       },
       "torsion_relative_pressure_effect": 0.0017166490756,
       "unsupported_length_mm": {
@@ -15819,7 +15819,7 @@
           "principal_stresses_mpa": {
             "unit": "MPa",
             "value": [
-              2.84217094304e-14,
+              0.0,
               -224.366162383,
               -448.732324766
             ]
@@ -15830,7 +15830,7 @@
           },
           "radial_stress_mpa": {
             "unit": "MPa",
-            "value": 2.84217094304e-14
+            "value": 0.0
           },
           "radius_convention": "internal",
           "radius_mm": {

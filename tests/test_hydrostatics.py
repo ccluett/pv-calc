@@ -326,3 +326,8 @@ def test_rejects_nonphysical_inputs(field: str, value: object):
     )
     with pytest.raises(ValueError, match=f"{field} {expected}"):
         submerged_mass_and_buoyancy(**request)
+
+@pytest.mark.parametrize("factor", [0.25, math.nextafter(1.0, 0.0)])
+def test_design_pressure_cannot_be_scaled_below_service_pressure(factor: float) -> None:
+    with pytest.raises(ValueError, match="design_factor must be at least 1"):
+        _pressure(design_factor=factor)

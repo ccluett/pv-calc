@@ -20,6 +20,7 @@ from reference.ring_bay_reference import (
     lunchick_reserve_factor,
     outer_midbay_yield_pressure,
     rectangular_ring_case,
+    von_mises,
 )
 
 from pv_calc.api import calculate
@@ -309,6 +310,33 @@ def test_collapse_finds_first_yield_where_a_long_bay_stress_peaks_before_the_lim
     assert at_limit.midbay.von_mises_outer_mpa < 1_075.0
     assert at_yield.midbay.von_mises_outer_mpa == pytest.approx(1_075.0, rel=1e-9)
     assert collapse.first_yield_pressure_mpa < collapse.beam_column_limit_pressure_mpa
+
+
+def test_long_bay_refines_first_yield_between_two_subyield_samples():
+    case = rectangular_ring_case(
+        "narrow peak", shell_mid_surface_radius=1000.0, wall_thickness=6.667,
+        ring_spacing=521.5, ring_axial_width=13.3, ring_radial_height=6.7,
+        ring_location="external", elastic_modulus=200_000.0, poisson_ratio=0.3,
+    )
+
+    def stress(pressure: float) -> float:
+        state = direct_solution(case, pressure)
+        return von_mises(state["midbay_axial_outer"], state["midbay_hoop_outer"])
+
+    # The independent solution brackets both sides of the local peak.
+    strength = 1146.14
+    assert stress(9.73) < strength < stress(9.75)
+    assert stress(9.77) < strength
+    result = ring_bay_axisymmetric_collapse(yield_strength_mpa=strength, **_kernel_inputs(case))
+    crossing = result.first_yield_pressure_mpa
+    assert result.status == "advisory"
+    assert crossing is not None and 9.73 < crossing < 9.75
+    assert stress(crossing) == pytest.approx(strength, rel=1e-11)
+
+    # Refinement must still withhold a strength above the peak (~1146.1573 MPa).
+    above = ring_bay_axisymmetric_collapse(yield_strength_mpa=1146.16, **_kernel_inputs(case))
+    assert above.status == "withheld_beam_column_limit"
+    assert above.first_yield_pressure_mpa is None
 
 
 def test_bay_stresses_are_withheld_at_or_beyond_the_gamma_limit():

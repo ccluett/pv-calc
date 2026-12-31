@@ -11,6 +11,13 @@ from typing import Annotated, Any, Literal, NoReturn, overload
 
 import typer
 import yaml
+from typer.core import TyperGroup
+
+try:
+    # Typer versions with bundled Click raise their own UsageError class.
+    from typer._click.exceptions import UsageError
+except ImportError:
+    from click.exceptions import UsageError  # type: ignore[import-not-found,no-redef]
 
 from pv_calc.api import _calculate_for_command, calculate
 from pv_calc.assessment import assess_response
@@ -22,7 +29,7 @@ from pv_calc.presentation import (
     render_text,
     summarize_response,
 )
-from pv_calc.materials import list_materials, material_records, show_material
+from pv_calc.materials import list_materials, load_calc_materials, material_records, show_material
 from pv_calc.cylinder import describe_cylinder
 
 from pv_calc import __version__
@@ -54,7 +61,33 @@ from pv_calc.units import (
     unit_expression_problem,
 )
 
+
+class _CommandGroup(TyperGroup):
+    """Keep option parsing errors on the same stderr contract as request errors."""
+
+    def parse_args(self, ctx: Any, args: list[str]) -> list[str]:
+        if not args:
+            return super().parse_args(ctx, args)  # Preserve the no-arguments help screen.
+        try:
+            return super().parse_args(ctx, args)
+        except UsageError as exc:
+            _exit_with_error(CalcCliError("invalid_request", exc.format_message()))
+
+    def invoke(self, ctx: Any) -> Any:
+        # Child options are parsed here, before the command callback can run.
+        args = tuple(ctx.args)
+        try:
+            return super().invoke(ctx)
+        except UsageError as exc:
+            text = "--format=text" in args or ("--format", "text") in zip(args, args[1:])
+            _exit_with_error(
+                CalcCliError("invalid_request", exc.format_message()),
+                "text" if text else None, json_output="--json" in args,
+            )
+
+
 app = typer.Typer(
+    cls=_CommandGroup,
     no_args_is_help=True,
     help=(
         "Run pressure-vessel calculations based on published formulas. Results"
@@ -165,13 +198,23 @@ def _exit_with_error(
     raise typer.Exit(2)
 
 
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Reject repeated fields before a later value can replace a load or dimension."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise CalcCliError("invalid_json", f"duplicate JSON key {key!r}")
+        result[key] = value
+    return result
+
+
 def _read_json_input(input_path: str) -> dict[str, Any]:
     try:
         text = sys.stdin.read() if input_path == "-" else Path(input_path).read_text(encoding="utf-8")
     except (OSError, UnicodeError) as exc:
         raise CalcCliError("input_read_error", str(exc)) from exc
     try:
-        payload = json.loads(text)
+        payload = json.loads(text, object_pairs_hook=_unique_json_object)
     except json.JSONDecodeError as exc:
         raise CalcCliError(
             "invalid_json",
@@ -533,7 +576,9 @@ CompressiveProofStressOption = Annotated[
 
 
 # The options every command reads beside its calculation and material values.
-_NON_REQUEST_OPTIONS = frozenset({"input_path", "materials_file", "json_output", "output_format"})
+_NON_REQUEST_OPTIONS = frozenset({
+    "input_path", "materials_file", "json_output", "output_format", "units",
+})
 
 
 def _given_options(ctx: typer.Context, *, exclude: frozenset[str] = frozenset()) -> list[str]:
@@ -1964,6 +2009,29 @@ def _emit_material(payload: dict[str, Any], compact: bool, output_format: str | 
         typer.echo(_json_text(payload, compact=compact))
     else:
         raise CalcCliError("invalid_request", "materials supports --format json or text")
+
+
+@materials_app.command("validate")
+def materials_validate(
+    materials_file: MaterialsFileOption = None,
+    json_output: JsonOutputOption = False,
+    output_format: MaterialsFormatOption = None,
+) -> None:
+    """Check a material database for invalid records and unrecognized fields."""
+    try:
+        count = len(load_calc_materials(materials_file, strict=True))
+        if output_format == "text":
+            if json_output:
+                raise CalcCliError("input_source_conflict", "--json requires --format json")
+            typer.echo(f"Validated {count} material record{'s' if count != 1 else ''}.")
+        elif output_format in (None, "json"):
+            typer.echo(_json_text({"valid": True, "record_count": count}, compact=json_output))
+        else:
+            raise CalcCliError("invalid_request", "materials supports --format json or text")
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        _exit_with_error(CalcCliError("invalid_material_database", str(exc)), output_format, json_output=json_output)
+    except CalcCliError as exc:
+        _exit_with_error(exc, output_format, json_output=json_output)
 
 
 @materials_app.command("list")

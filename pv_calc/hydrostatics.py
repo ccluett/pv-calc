@@ -132,7 +132,7 @@ def external_pressure_from_depth(
     with the interior held at zero gauge, that is at the same reference as the
     surface pressure ``p0``: only the difference across the wall is returned, and
     no absolute pressure is formed. The design pressure is that differential
-    scaled by the caller's design factor.
+    scaled by the caller's design factor, which must be at least one.
 
     Both pressures are single left-to-right products, so the design pressure is
     ``rho * g * h * factor / 1e6`` rather than the service pressure times the
@@ -144,6 +144,8 @@ def external_pressure_from_depth(
     fluid_density = _positive_finite(fluid_density_kg_per_m3, "fluid_density_kg_per_m3")
     gravity = _positive_finite(gravity_m_per_s2, "gravity_m_per_s2")
     factor = _positive_finite(design_factor, "design_factor")
+    if factor < 1.0:
+        raise ValueError("design_factor must be at least 1")
 
     service_pressure = fluid_density * gravity * depth / 1_000_000.0
     design_pressure = fluid_density * gravity * depth * factor / 1_000_000.0
