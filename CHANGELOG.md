@@ -9,6 +9,8 @@ model; both predate this changelog.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-31
+
 - Normalize common drawing units before evaluating geometry and stock bounds.
   Equivalent inch and millimeter inputs now agree at the strict thin-shell
   cutoff and the inclusive plate limits. Continuous smooth-cylinder sizing
