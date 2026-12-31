@@ -8,6 +8,7 @@ part of a record.
 from __future__ import annotations
 
 import math
+from collections.abc import Hashable
 from importlib.resources import files
 from pathlib import Path
 from typing import Any, get_args
@@ -26,20 +27,30 @@ BUNDLED_MATERIAL_DATABASE = "bundled:pv_calc/data/materials.yaml"
 class _MaterialLoader(yaml.SafeLoader):
     """Reject duplicate keys before PyYAML reduces a mapping to a dictionary."""
 
-    def flatten_mapping(self, node: Any) -> None:
-        seen: set[Any] = set()
-        for key_node, _ in node.value:
-            # Check explicit keys before SafeLoader expands inherited defaults.
-            key = (
-                "<<" if key_node.tag == "tag:yaml.org,2002:merge"
-                else self.construct_object(key_node)
-            )
-            if not isinstance(key, (str, int, float, bool, type(None))):
-                raise ValueError("material database keys must be scalars")
-            if key in seen:
-                raise ValueError(f"duplicate YAML key {key!r} on line {key_node.start_mark.line + 1}")
-            seen.add(key)
+    def __init__(self, stream: Any) -> None:
+        super().__init__(stream)
+        self._flattened: set[yaml.MappingNode] = set()
+
+    def flatten_mapping(self, node: yaml.MappingNode) -> None:
+        # PyYAML expands merges in place. An alias can revisit a mapping
+        # whose inherited defaults now appear alongside explicit overrides.
+        if node in self._flattened:
+            return
+        self._flattened.add(node)
+        # Keep only the original keys, but let SafeLoader resolve special
+        # scalar tags such as '=' before constructing their Python values.
+        explicit_keys = [key for key, _ in node.value]
         super().flatten_mapping(node)
+        seen: set[tuple[bool, Hashable]] = set()
+        for key_node in explicit_keys:
+            # A quoted '<<' is an ordinary string, distinct from a merge.
+            is_merge = key_node.tag == "tag:yaml.org,2002:merge"
+            key = "<<" if is_merge else self.construct_object(key_node)
+            if not isinstance(key, Hashable):
+                raise ValueError("material database keys must be hashable")
+            if (is_merge, key) in seen:
+                raise ValueError(f"duplicate YAML key {key!r} on line {key_node.start_mark.line + 1}")
+            seen.add((is_merge, key))
 
 
 class CalcMaterial(BaseModel):

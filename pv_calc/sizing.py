@@ -53,11 +53,11 @@ from pv_calc.evaluate import (
     _calculate_tube_result,
 )
 from pv_calc.pressure_vessel import (
-    SMOOTH_CYLINDER_MIN_RADIUS_THICKNESS_RATIO,
     SMOOTH_CYLINDER_PLASTICITY_PENDING_REASON,
     FlatCircularPlateResult,
     SmoothCylinderBucklingResult,
     TubeStressResult,
+    _thin_shell_wall_limit,
     shell_mid_surface_radius,
 )
 from pv_calc.resolve import MaterialSource, ResolvedMaterial, _resolve_material
@@ -425,10 +425,14 @@ def _solve_thickness(
         interval_branch = lower_sample.branch
         boundaries = partition_thicknesses() if callable(partition_thicknesses) else partition_thicknesses
         for boundary_mm in sorted(set(boundaries)):
-            if not interval_lower_mm <= boundary_mm <= upper_bound_mm:
+            if boundary_mm < interval_lower_mm:
                 continue
+            # The forward model can switch branches just inside the upper
+            # bound even when the derived boundary rounds just outside it.
+            if boundary_mm - upper_bound_mm > _SIZING_MAX_BRANCH_SNAP_STEPS * math.ulp(upper_bound_mm):
+                break
             split = _branch_split(
-                boundary_mm=boundary_mm,
+                boundary_mm=min(boundary_mm, upper_bound_mm),
                 branch=interval_branch,
                 lower_mm=interval_lower_mm,
                 upper_mm=upper_bound_mm,
@@ -1314,11 +1318,10 @@ def _smooth_buckling_branch_partition(
     # also falls as thickness rises. Thus the corrected capacity rises within
     # a branch even though eta evaluated at the solved critical stress can
     # itself decrease as the solution moves to a higher pressure.
-    thin_shell_mm = (
-        external_radius_mm / (SMOOTH_CYLINDER_MIN_RADIUS_THICKNESS_RATIO + 0.5)
-        if external_radius_mm is not None
-        else cast(float, internal_radius_mm) / (SMOOTH_CYLINDER_MIN_RADIUS_THICKNESS_RATIO - 0.5)
-    )
+    thin_shell_mm = float(_thin_shell_wall_limit(
+        external_radius_mm if external_radius_mm is not None else cast(float, internal_radius_mm),
+        external=external_radius_mm is not None,
+    ))
     boundaries = [(_SMOOTH_BUCKLING_THIN_SHELL_BOUNDARY, thin_shell_mm)]
     for name, regime, boundary_field, sign in _SMOOTH_BUCKLING_REGIME_BOUNDARIES:
         thickness_mm = _rising_condition_thickness(

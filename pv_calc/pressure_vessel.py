@@ -1077,6 +1077,12 @@ def _geometry_ratio(length: float, thickness: float, *limits: float) -> float:
     return ratio
 
 
+def _thin_shell_wall_limit(radius_mm: float, *, external: bool) -> Fraction:
+    """Use the same exact decimal wall limit for forward checks and sizing."""
+    ratio = SMOOTH_CYLINDER_MIN_RADIUS_THICKNESS_RATIO + (0.5 if external else -0.5)
+    return Fraction(str(radius_mm)) / Fraction(ratio)
+
+
 def shell_mid_surface_radius(
     radius_mm: float, wall_mm: float, *, external: bool = False,
 ) -> float:
@@ -1086,7 +1092,7 @@ def shell_mid_surface_radius(
     limit = SMOOTH_CYLINDER_MIN_RADIUS_THICKNESS_RATIO
     if abs(radius / wall_mm - limit) <= 4 * math.ulp(limit):
         wall = Fraction(str(wall_mm))
-        if Fraction(str(radius_mm)) == Fraction(limit - offset) * wall:
+        if wall == _thin_shell_wall_limit(radius_mm, external=external):
             return float(Fraction(limit) * wall)
     return radius
 

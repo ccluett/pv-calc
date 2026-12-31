@@ -459,6 +459,34 @@ def test_stock_bounds_are_inclusive_across_units() -> None:
     ]
 
 
+@pytest.mark.parametrize(("fixed", "radius", "limit", "upper"), [
+    # Binary division by 9.5 or 10.5 puts the limit one float above 1.18.
+    ("internal_radius", 11.21, 1.18, 1.18),
+    ("external_radius", 12.39, 1.18, 1.18),
+    # The forward ratio rounds to 10 even one float below the decimal limit.
+    ("internal_radius", 10.165, 1.07, math.nextafter(1.07, 0.0)),
+    ("external_radius", 11.235, 1.07, math.nextafter(1.07, 0.0)),
+])
+def test_continuous_sizing_at_the_thin_shell_upper_bound(
+    fixed: str, radius: float, limit: float, upper: float,
+) -> None:
+    request = size_request(outer=fixed == "external_radius")
+    request["inputs"].update(
+        external_pressure=q(0.1, "MPa"), unsupported_length=q(600),
+        wall_thickness_bounds={"lower": q(0.1), "upper": q(upper)},
+    )
+    request["inputs"][fixed] = q(radius)
+    response = calculate(request)
+    sizing = response["sizing"]
+    boundaries = {entry["boundary"]: entry for entry in sizing["derived_branch_partition"]}
+    assert boundaries["buckling_thin_shell_radius_thickness_limit"]["wall_thickness"] == q(limit)
+    assert sizing["solution_type"] == "interior_root"
+    assert sizing["verified_bracket"]["lower"]["minimum_margin"] < 0.25
+    assert sizing["selected_minimum_margin"] >= 0.25
+    assert 0.1 < sizing["selected_wall_thickness"]["value"] < upper
+    assert assess_response(response)["status"] == "pass"
+
+
 @pytest.mark.parametrize(("fixed", "radius"), [("internal_radius", 21.717), ("external_radius", 24.003)])
 def test_smooth_sizing_excludes_stock_at_the_thin_shell_limit(fixed, radius) -> None:
     request = size_request(outer=fixed == "external_radius")

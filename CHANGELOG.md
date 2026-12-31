@@ -11,14 +11,18 @@ model; both predate this changelog.
 
 - Normalize common drawing units before evaluating geometry and stock bounds.
   Equivalent inch and millimeter inputs now agree at the strict thin-shell
-  cutoff and the inclusive plate limits.
+  cutoff and the inclusive plate limits. Continuous smooth-cylinder sizing
+  can find a thinner wall when the upper bound is exactly at the cutoff.
 - Apply the forward check's rounding tolerance to continuous and stock sizing,
   including reassessment of selected thicknesses.
 - Read a supplied material database once per calculation. A replacement with
   the same file size and modification time now takes effect on the next call.
-- Reject duplicate JSON and material YAML keys, misplaced buckling
-  qualifications and strengths incompatible with a named material's failure
-  category. `materials validate` also checks for unrecognized database fields.
+- Reject duplicate keys in JSON requests and YAML material databases.
+  Chained YAML merges can override inherited fields, and shared databases
+  can use dates as metadata keys.
+- Reject misplaced buckling qualifications and strengths incompatible with
+  a named material's failure category. `materials validate` also checks for
+  unrecognized database fields.
 - Require `design_factor >= 1` in the Python depth conversion helper.
 - Report missing option values and unknown options as `invalid_request`
   on stderr, with exit status 2.

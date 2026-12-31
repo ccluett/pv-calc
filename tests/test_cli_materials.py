@@ -1275,9 +1275,13 @@ def test_concise_check_formats_omit_the_material_projection() -> None:
     assert "components" not in text.stdout
     assert any(line.split()[:2] == ["cylindrical_shell_stress", "PASS"] for line in text.stdout.splitlines())
 
+
 @pytest.mark.parametrize("duplicate", [
     "materials:\n  Test: {source: first}\n  Test: {source: second}\n",
     "materials:\n  Test:\n    source: test\n    yield_strength_mpa: 400\n    yield_strength_mpa: 100\n",
+    "materials:\n  Test: {<<: {source: base}, source: first, source: second}\n",
+    "materials:\n  Test: {<<: {source: first}, <<: {source: second}}\n",
+    "materials:\n  Test: {source: test, history: {2025-01-01: first, 2025-01-01: second}}\n",
 ])
 def test_duplicate_yaml_keys_are_database_errors(tmp_path: Path, duplicate: str) -> None:
     path = tmp_path / "materials.yaml"
@@ -1287,6 +1291,64 @@ def test_duplicate_yaml_keys_are_database_errors(tmp_path: Path, duplicate: str)
     error = _error_payload(result)["error"]
     assert error["code"] == "invalid_material_database"
     assert "duplicate YAML key" in error["message"]
+
+
+def test_chained_yaml_merges_preserve_explicit_overrides(tmp_path: Path) -> None:
+    path = tmp_path / "materials.yaml"
+    path.write_text(
+        "materials:\n"
+        "  Base: &base\n"
+        "    failure_category: ductile_metal\n"
+        "    source: Reference\n"
+        "    yield_strength_mpa: 200\n"
+        "  Tempered: &tempered\n"
+        "    <<: *base\n"
+        "    yield_strength_mpa: 250\n"
+        "  Selected:\n"
+        "    <<: *tempered\n"
+        "    source: Final stock\n",
+        encoding="utf-8",
+    )
+    materials = load_calc_materials(path, strict=True)
+    assert materials["Base"].yield_strength_mpa == 200
+    assert materials["Selected"].yield_strength_mpa == 250
+    assert materials["Selected"].source == "Final stock"
+
+
+def test_material_metadata_accepts_yaml_dates_and_timestamps_as_keys(tmp_path: Path) -> None:
+    path = tmp_path / "materials.yaml"
+    path.write_text(
+        "materials:\n"
+        "  Test:\n"
+        "    source: Reference\n"
+        "    history:\n"
+        "      2025-01-01: initial\n"
+        "      2025-03-02T12:00:00Z: revised\n",
+        encoding="utf-8",
+    )
+    assert load_calc_materials(path)["Test"].source == "Reference"
+
+
+def test_yaml_merge_directive_is_distinct_from_literal_metadata_keys(tmp_path: Path) -> None:
+    path = tmp_path / "materials.yaml"
+    path.write_text(
+        "materials:\n"
+        "  Test:\n"
+        "    <<: {source: Reference}\n"
+        "    '<<': annotation\n"
+        "    =: label\n",
+        encoding="utf-8",
+    )
+    assert load_calc_materials(path)["Test"].source == "Reference"
+
+
+@pytest.mark.parametrize("key", ["[a, b]", "!!seq malformed"])
+def test_unhashable_yaml_keys_are_database_errors(tmp_path: Path, key: str) -> None:
+    path = tmp_path / "materials.yaml"
+    path.write_text(f"materials:\n  Test:\n    source: sample\n    {key}: invalid\n", encoding="utf-8")
+    result = runner.invoke(app, ["materials", "list", "--materials-file", str(path)])
+    assert result.exit_code == 2
+    assert _error_payload(result)["error"]["code"] == "invalid_material_database"
 
 
 def test_material_validation_reports_unrecognized_metadata(tmp_path: Path) -> None:
